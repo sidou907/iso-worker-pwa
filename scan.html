@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ISO SYSTEM - مسح الطلبية</title>
+  <link rel="apple-touch-icon" href="./icon.png" />
+  <meta name="theme-color" content="#0c0c0e" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(ellipse 90% 50% at 50% 0%, rgba(212,175,55,0.10) 0%, transparent 60%), #0c0c0e;
+      color: #f5f5f0;
+      font-family: 'Tajawal', 'Segoe UI', sans-serif;
+      padding: 20px;
+    }
+    .wrap { max-width: 440px; margin: 0 auto; }
+    .brand {
+      text-align: center;
+      font-weight: 800;
+      letter-spacing: 2px;
+      margin-bottom: 18px;
+      font-size: 18px;
+    }
+    .brand .iso {
+      background: linear-gradient(135deg, #fbf5b7 0%, #d4af37 45%, #aa771c 100%);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .card {
+      background: linear-gradient(160deg, #18181c 0%, #121214 100%);
+      border: 1px solid rgba(212,175,55,0.2);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 14px;
+      box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+    }
+    h2 { margin: 0 0 4px; font-size: 18px; color: #f5f5f0; }
+    .muted { color: #8a887f; font-size: 13px; }
+    .row { display: flex; justify-content: space-between; padding: 7px 0; font-size: 14px; border-bottom: 1px solid #26262b; }
+    .row:last-child { border-bottom: none; }
+    .row .lbl { color: #b8b5a8; }
+    .row .val { font-weight: 700; }
+    .gold { color: #d4af37; }
+    .counts { display: flex; gap: 10px; margin: 12px 0 0; }
+    .chip {
+      flex: 1; text-align: center; padding: 10px; border-radius: 10px;
+      background: rgba(212,175,55,0.1); border: 1px solid rgba(212,175,55,0.25); font-size: 13px;
+    }
+    .chip b { display: block; font-size: 20px; color: #d4af37; }
+    .piece-name { font-size: 16px; font-weight: 800; color: #d4af37; margin: 2px 0 0; }
+    button {
+      width: 100%; padding: 15px; border: none; border-radius: 12px; font-size: 16px;
+      font-weight: 800; font-family: inherit; cursor: pointer; margin-top: 10px;
+    }
+    .btn-in { background: linear-gradient(135deg, #fbf5b7 0%, #d4af37 45%, #aa771c 100%); color: #1a1306; }
+    .btn-out { background: #18181c; color: #f5f5f0; border: 1px solid #d4af37; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .done { color: #10b981; font-weight: 700; font-size: 13px; text-align: center; margin-top: 8px; }
+    .units { margin-top: 14px; }
+    .unit-line { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; font-size: 13px; border-bottom: 1px solid #26262b; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 12px; }
+    .b-ok { background: rgba(16,185,129,0.15); color: #34d399; }
+    .b-no { background: rgba(255,255,255,0.06); color: #8a887f; }
+    #status { text-align: center; min-height: 20px; font-size: 14px; margin-top: 6px; }
+    .err { color: #fca5a5; }
+    .spinner {
+      width: 26px; height: 26px; border: 3px solid rgba(212,175,55,0.25); border-top-color: #d4af37;
+      border-radius: 50%; animation: spin .7s linear infinite; margin: 30px auto;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    a.home { display: block; text-align: center; color: #8a887f; margin-top: 16px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand"><span class="iso">ISO</span> SYSTEM · الورشة</div>
+    <div id="app"><div class="spinner"></div></div>
+    <a class="home" href="./index.html">← الصفحة الرئيسية</a>
+  </div>
+
+  <script type="module">
+    import { neon } from 'https://esm.sh/@neondatabase/serverless'
+
+    const DATABASE_URL =
+      'postgresql://neondb_owner:npg_cXHMGpT80QUt@ep-fragrant-water-alyos8cz-pooler.c-3.eu-central-1.aws.neon.tech/neondb?sslmode=require'
+    const sql = neon(DATABASE_URL)
+    const app = document.getElementById('app')
+
+    const params = new URLSearchParams(location.search)
+    const orderParam = params.get('o')
+    const unitToken = params.get('u')
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+    }
+    function fmtDate(d) {
+      try { return new Date(d).toLocaleDateString('fr-FR') } catch { return '-' }
+    }
+
+    async function getOranBranchId() {
+      const rows = await sql`SELECT id FROM branches WHERE code = 'oran' LIMIT 1`
+      if (!rows.length) throw new Error('فرع وهران غير موجود')
+      return rows[0].id
+    }
+
+    // mirrors the desktop applyStockMovement: NULL-safe upsert + movement row, at the Oran branch
+    async function applyStock(branchId, productId, dimension, movementType) {
+      const signed = movementType === 'out' ? -1 : 1
+      const upd = await sql`
+        UPDATE stock_items SET quantity = quantity + ${signed}
+        WHERE branch_id = ${branchId} AND product_id = ${productId} AND dimension = ${dimension} AND location_id IS NULL
+        RETURNING id`
+      if (!upd.length) {
+        await sql`
+          INSERT INTO stock_items (branch_id, product_id, dimension, location_id, quantity)
+          VALUES (${branchId}, ${productId}, ${dimension}, NULL, ${String(signed)})`
+      }
+      await sql`
+        INSERT INTO stock_movements (branch_id, product_id, dimension, location_id, movement_type, quantity, reference)
+        VALUES (${branchId}, ${productId}, ${dimension}, NULL, ${movementType}, '1', ${'phone_scan_' + movementType})`
+    }
+
+    async function loadOrderId(orderId) {
+      const [order] = await sql`SELECT id, invoice_number, client_name, created_at FROM sales_orders WHERE id = ${orderId} LIMIT 1`
+      if (!order) return null
+      const units = await sql`
+        SELECT ou.unit_index, ou.received_at, ou.delivered_at, p.name AS product_name
+        FROM order_units ou
+        JOIN sales_order_lines sol ON sol.id = ou.sales_order_line_id
+        JOIN products p ON p.id = sol.product_id
+        WHERE sol.sales_order_id = ${orderId}
+        ORDER BY ou.id`
+      return { order, units }
+    }
+
+    function progressHtml(order, units) {
+      const received = units.filter((u) => u.received_at).length
+      const delivered = units.filter((u) => u.delivered_at).length
+      const unitRows = units.map((u) => `
+        <div class="unit-line">
+          <span>${esc(u.product_name)} · وحدة ${u.unit_index}</span>
+          <span>
+            <span class="badge ${u.received_at ? 'b-ok' : 'b-no'}">${u.received_at ? '📥 مستلمة' : 'استلام'}</span>
+            <span class="badge ${u.delivered_at ? 'b-ok' : 'b-no'}">${u.delivered_at ? '📤 مسلّمة' : 'تسليم'}</span>
+          </span>
+        </div>`).join('')
+      return `
+        <div class="card">
+          <h2>طلبية ${esc(order.invoice_number || '#' + order.id)}</h2>
+          <div class="muted">الزبون: ${esc(order.client_name)} · ${fmtDate(order.created_at)}</div>
+          <div class="counts">
+            <div class="chip"><b>${units.length}</b> قطعة</div>
+            <div class="chip"><b>${received}</b> مستلمة</div>
+            <div class="chip"><b>${delivered}</b> مسلّمة</div>
+          </div>
+          <div class="units">${unitRows}</div>
+        </div>`
+    }
+
+    async function renderOrder(orderId) {
+      const data = await loadOrderId(orderId)
+      if (!data) { app.innerHTML = `<div class="card"><p class="err">لم يتم العثور على الطلبية #${esc(orderId)}.</p></div>`; return }
+      app.innerHTML = progressHtml(data.order, data.units)
+    }
+
+    async function renderUnit(token) {
+      const [unit] = await sql`
+        SELECT ou.id, ou.unit_index, ou.received_at, ou.delivered_at,
+               sol.sales_order_id, sol.product_id, sol.dimension, p.name AS product_name
+        FROM order_units ou
+        JOIN sales_order_lines sol ON sol.id = ou.sales_order_line_id
+        JOIN products p ON p.id = sol.product_id
+        WHERE ou.qr_token = ${token}
+        LIMIT 1`
+      if (!unit) { app.innerHTML = `<div class="card"><p class="err">رمز غير معروف — هذه القطعة ليست في النظام.</p></div>`; return }
+
+      const data = await loadOrderId(unit.sales_order_id)
+      const dim = unit.dimension || ''
+
+      app.innerHTML = `
+        <div class="card">
+          <div class="muted">طلبية ${esc(data.order.invoice_number || '#' + data.order.id)} · ${esc(data.order.client_name)}</div>
+          <div class="piece-name">⚙️ ${esc(unit.product_name)}</div>
+          <div class="muted">وحدة ${unit.unit_index}${dim ? ' · القياس: ' + esc(dim) : ''}</div>
+          <button class="btn-in" id="btnIn" ${unit.received_at ? 'disabled' : ''}>📥 تسجيل استلام بوهران</button>
+          ${unit.received_at ? '<div class="done">✅ مسجّلة كمستلمة</div>' : ''}
+          <button class="btn-out" id="btnOut" ${unit.delivered_at ? 'disabled' : ''}>📤 تسجيل تسليم للزبون</button>
+          ${unit.delivered_at ? '<div class="done">✅ مسجّلة كمسلّمة</div>' : ''}
+          <div id="status"></div>
+        </div>
+        ${progressHtml(data.order, data.units)}`
+
+      const statusEl = document.getElementById('status')
+
+      async function mark(stage) {
+        const btn = document.getElementById(stage === 'received' ? 'btnIn' : 'btnOut')
+        btn.disabled = true
+        statusEl.className = ''
+        statusEl.textContent = 'جارٍ التسجيل...'
+        try {
+          const col = stage === 'received' ? 'received_at' : 'delivered_at'
+          // idempotent: only the first scan flips the timestamp and moves stock
+          const updated = stage === 'received'
+            ? await sql`UPDATE order_units SET received_at = now() WHERE qr_token = ${token} AND received_at IS NULL RETURNING id`
+            : await sql`UPDATE order_units SET delivered_at = now() WHERE qr_token = ${token} AND delivered_at IS NULL RETURNING id`
+          if (!updated.length) {
+            statusEl.className = 'err'
+            statusEl.textContent = stage === 'received' ? 'تم تسجيل الاستلام مسبقاً' : 'تم تسجيل التسليم مسبقاً'
+            return
+          }
+          const oranId = await getOranBranchId()
+          await applyStock(oranId, unit.product_id, dim, stage === 'received' ? 'in' : 'out')
+          statusEl.className = 'done'
+          statusEl.textContent = stage === 'received' ? '✅ تم تسجيل الاستلام' : '✅ تم تسجيل التسليم'
+          setTimeout(() => renderUnit(token), 900)
+        } catch (e) {
+          statusEl.className = 'err'
+          statusEl.textContent = 'فشل: ' + e.message
+          btn.disabled = false
+        }
+      }
+
+      document.getElementById('btnIn').addEventListener('click', () => mark('received'))
+      document.getElementById('btnOut').addEventListener('click', () => mark('delivered'))
+    }
+
+    ;(async () => {
+      try {
+        if (orderParam && /^\d+$/.test(orderParam)) await renderOrder(Number(orderParam))
+        else if (unitToken) await renderUnit(unitToken)
+        else app.innerHTML = `<div class="card"><p class="err">رابط غير صالح — لا يوجد رمز طلبية أو قطعة.</p></div>`
+      } catch (e) {
+        app.innerHTML = `<div class="card"><p class="err">خطأ في الاتصال: ${esc(e.message)}</p></div>`
+      }
+    })()
+  </script>
+</body>
+</html>
